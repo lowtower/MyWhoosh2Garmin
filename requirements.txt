@@ -1,4 +1,4 @@
 fit_tool
 flit_core
-garth
+garminconnect>=0.3.23,<0.4
 tzlocal

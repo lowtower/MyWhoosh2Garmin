@@ -4,7 +4,7 @@ verify_ssl = true
 name = "pypi"
 
 [packages]
-garth = "0.5.2"
+garminconnect = ">=0.3.23,<0.4"
 fit_tool = "0.9.13"
 
 [requires]
