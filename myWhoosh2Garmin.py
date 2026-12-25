@@ -617,14 +617,16 @@ def cleanup_fit_file(fit_file_path: Path, new_file_path: Path) -> None:
             append_value(power_values, message, "power")
             append_value(heart_rate_values, message, "heart_rate")
         if isinstance(message, SessionMessage):
-            if not message.avg_cadence:
-                message.avg_cadence = int(calculate_avg(cadence_values))
-            if not message.avg_power:
-                message.avg_power = int(calculate_avg(power_values))
-            if not message.avg_heart_rate:
-                message.avg_heart_rate = int(calculate_avg(heart_rate_values))
-            if not message.avg_speed or message.avg_speed == 0:
-                message.avg_speed = message.total_distance / message.total_timer_time
+            averages: dict[str, float] = {
+                "avg_cadence": int(calculate_avg(cadence_values)),
+                "avg_power": int(calculate_avg(power_values)),
+                "avg_heart_rate": int(calculate_avg(heart_rate_values)),
+            }
+            if message.total_distance and message.total_timer_time:
+                averages["avg_speed"] = message.total_distance / message.total_timer_time
+            for field_name, value in averages.items():
+                if value and not getattr(message, field_name):
+                    set_field(message, field_name, value)
             set_field(message, "timestamp", get_end_time(message))
             cadence_values, power_values, heart_rate_values = reset_values()
         if isinstance(message, ActivityMessage) and sessions:
@@ -882,7 +884,7 @@ def parse_arguments() -> dict:
         "--backup-location",
         metavar="PATH",
         required=False,
-        help="the path to the backup directory",
+        help="the path to the backup directory (required unless --login-only is given)",
     )
     parser.add_argument(
         "--garmin-username",
@@ -914,8 +916,11 @@ def parse_arguments() -> dict:
         help="Set the logging level",
     )
     args = parser.parse_args()
-    if not args.login_only and not args.fit_file_location:
-        parser.error("the following arguments are required: --fit-file-location")
+    if not args.login_only:
+        required = {"--fit-file-location": args.fit_file_location, "--backup-location": args.backup_location}
+        missing = [name for name, value in required.items() if not value]
+        if missing:
+            parser.error(f"the following arguments are required: {', '.join(missing)}")
     return vars(args)
 
 

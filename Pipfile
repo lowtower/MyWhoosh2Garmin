@@ -5,7 +5,5 @@ name = "pypi"
 
 [packages]
 garminconnect = ">=0.3.23,<0.4"
-fit_tool = "0.9.13"
-
-[requires]
-python_version = "3.13"
+fit_tool = "*"
+tzlocal = "*"

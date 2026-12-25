@@ -264,9 +264,22 @@ def test_login_only_uploads_nothing(garmin: FakeGarmin, token_store: Path, monke
     assert garmin.uploads == []
 
 
-def test_fit_file_location_is_required_without_login_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The conversion still needs to know where the files are."""
-    monkeypatch.setattr(sys, "argv", ["mywhoosh2garmin"])
+@pytest.mark.parametrize(
+    ("arguments", "missing"),
+    [
+        ([], "--fit-file-location, --backup-location"),
+        (["--backup-location", "backup"], "--fit-file-location"),
+        (["--fit-file-location", "in"], "--backup-location"),
+    ],
+    ids=["both", "fit-file-location", "backup-location"],
+)
+def test_locations_are_required_without_login_only(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], arguments: list[str], missing: str
+) -> None:
+    """The conversion needs to know where the files are and where to keep them."""
+    monkeypatch.setattr(sys, "argv", ["mywhoosh2garmin", *arguments])
 
     with pytest.raises(SystemExit):
         mw.parse_arguments()
+
+    assert capsys.readouterr().err.endswith(f"the following arguments are required: {missing}\n")

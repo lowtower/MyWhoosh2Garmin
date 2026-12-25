@@ -2,17 +2,17 @@
 
 <h2>🧐Features</h2>
 
-*   Finds the .fit files from your MyWhoosh installation.
+*   Processes all .fit files of a directory, for example the one of your MyWhoosh installation.
 *   Fix the missing power & heart rate averages.
 *   Removes the temperature.
-*   Create a backup file to a folder you select.
+*   Keeps the original and the fixed .fit file in a backup folder.
 *   Uploads the fixed .fit file to Garmin Connect.
 
 <h2>🛠️ Installation Steps:</h2>
 
 Requires Python 3.12 or later.
 
-<p>1. Download myWhoosh2Garmin.py to your filesystem to a folder or your choosing.</p>
+<p>1. Download `myWhoosh2Garmin.py` and `Pipfile` to a folder of your choosing.</p>
 
 <p>2. Go to the folder where you downloaded the script in a shell.</p>
 
@@ -38,25 +38,17 @@ pipenv install
 pipenv shell
 ```
 
-<p>5. Run the script:</p>
+<p>6. Create a backup folder and run the script with the folder of your .fit files:</p>
 
 ```
-python3 myWhoosh2Garmin.py
-or
-python myWhoosh2Garmin.py
+mkdir backup
+python3 myWhoosh2Garmin.py --fit-file-location <FOLDER_WITH_FIT_FILES> --backup-location backup
 ```
-  
-<p>6. Choose your backup folder.</p>
 
-<h3>MacOS</h3>
+On Windows, use `python` instead of `python3`. Put paths with spaces in quotes. MyWhoosh saves the .fit files here:
 
-![image](https://github.com/user-attachments/assets/2c6c1072-bacf-4f0c-8861-78f62bf51648)
-
-
-<h3>Windows</h3>
-
-
-![image](https://github.com/user-attachments/assets/d1540291-4e6d-488e-9dcf-8d7b68651103)
+- <b>macOS:</b> `~/Library/Containers/com.whoosh.whooshgame/Data/Library/Application Support/Epic/MyWhoosh/Content/Data`
+- <b>Windows:</b> `%LOCALAPPDATA%\Packages\MyWhooshTechnologyService.<ID>\LocalCache\Local\MyWhoosh\Content\Data`
 
 <p>7. Enter your Garmin Connect credentials (and the MFA code, if you use two-factor authentication)</p>
 
@@ -81,16 +73,9 @@ Without a terminal, set the environment variables `GARMIN_USERNAME` and `GARMIN_
 
 Use `--token-store PATH` to save the tokens somewhere else.
 
-<p>8. Run the script when you're done riding or running.</p>
+<p>8. Run the script again when you're done riding or running.</p>
 
-```
-2024-11-21 10:08:37,107 Checking for .fit files in directory: <YOUR_MYWHOOSH_DIR_WITH_FITFILES>.
-2024-11-21 10:08:37,107 Found the most recent .fit file: MyNewActivity-3.8.5.fit.
-2024-11-21 10:08:37,107 Cleaning up <YOUR_BACKUP_FOLDER>yNewActivity-3.8.5_2024-11-21_100837.fit.
-2024-11-21 10:08:37,855 Cleaned-up file saved as <YOUR_BACKUP_FOLDER>MyNewActivity-3.8.5_2024-11-21_100837.fit
-2024-11-21 10:08:37,871 Successfully cleaned MyNewActivity-3.8.5.fit and saved it as MyNewActivity-3.8.5_2024-11-21_100837.fit.
-2024-11-21 10:08:38,408 Duplicate activity found on Garmin Connect.
-```
+The fixed file is saved in the backup folder with the current time in its name. Once Garmin Connect has the activity, the original file is moved to the folder `uploaded` in the backup folder. If the upload fails, the original stays where it is and the next run tries again.
 
 <p>(9. Or see below to automate the process)</p>
 
@@ -150,7 +135,7 @@ while ($process = ps -ax | grep -i $myWhooshApp | grep -v "grep") {
 
 # Run the Python script
 Write-Host "$myWhooshApp has finished, running Python script..."
-python3 "<PATH_WHERE_YOUR_SCRIPT_IS_LOCATED>/MyWhoosh2Garmin/myWhoosh2Garmin.py"
+python3 "<PATH_WHERE_YOUR_SCRIPT_IS_LOCATED>/MyWhoosh2Garmin/myWhoosh2Garmin.py" --fit-file-location "<FOLDER_WITH_FIT_FILES>" --backup-location "<YOUR_BACKUP_FOLDER>"
 ```
 
 AppleScript (need to test further)
@@ -204,7 +189,7 @@ while (Get-Process -Name "mywhoosh" -ErrorAction SilentlyContinue) {
 
 # Run the Python script
 Write-Host "mywhoosh has finished, running Python script..."
-python "C:\Path\to\myWhoosh2Garmin.py"
+python "C:\Path\to\myWhoosh2Garmin.py" --fit-file-location "<FOLDER_WITH_FIT_FILES>" --backup-location "<YOUR_BACKUP_FOLDER>"
 ```
 
 <h2>💻 Built with</h2>
@@ -213,5 +198,4 @@ Technologies used in the project:
 
 * Neovim
 *   <a href="https://github.com/cyberjunky/python-garminconnect">garminconnect</a>
-*   tKinter
 *   <a href="https://bitbucket.org/stagescycling/fit_tool/src/main/">Fit\_tool</a>
