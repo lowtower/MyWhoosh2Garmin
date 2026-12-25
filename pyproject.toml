@@ -30,6 +30,7 @@ test = [
     "pycodestyle",
     "pyflakes",
     "pylint",
+    "pytest",
 ]
 [project.scripts]
 mywhoosh2garmin = "myWhoosh2Garmin:main"
@@ -177,7 +178,7 @@ quiet-level = 3
 
 [tool.pytest.ini_options]
 addopts = "-v -ra -s"
-pythonpath = ["./myWhoosh2Garmin.py"]
+pythonpath = ["."]
 testpaths = ["./tests"]
 markers = [
     "debug: debugging tests"
