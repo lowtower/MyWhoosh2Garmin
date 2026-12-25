@@ -77,6 +77,8 @@ To log in and save the tokens without converting or uploading anything:
 python3 myWhoosh2Garmin.py --login-only
 ```
 
+Without a terminal, set the environment variables `GARMIN_USERNAME` and `GARMIN_PASSWORD`. Other users of the computer can see a password given with `--garmin-password` in the process list.
+
 Use `--token-store PATH` to save the tokens somewhere else.
 
 <p>8. Run the script when you're done riding or running.</p>

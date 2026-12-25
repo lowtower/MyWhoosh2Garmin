@@ -88,7 +88,8 @@ class FakeGarmin:
 def garmin(monkeypatch: pytest.MonkeyPatch) -> FakeGarmin:
     """Replace the network access of garminconnect."""
     fake = FakeGarmin()
-    monkeypatch.delenv("GARMINTOKENS", raising=False)
+    for name in ("GARMINTOKENS", "GARMIN_USERNAME", "GARMIN_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(requests.Session, "request", lambda *a, **kw: fake.request(*a, **kw))
     monkeypatch.setattr(Client, "_http_post", lambda *a, **kw: fake.refresh(*a, **kw))
     monkeypatch.setattr(Client, "login", lambda *a, **kw: fake.password_login(*a, **kw))
@@ -188,6 +189,30 @@ def test_first_login_saves_tokens(garmin: FakeGarmin, token_store: Path) -> None
 
     assert garmin.password_logins == [("user", "secret")]
     assert read_tokens(token_store)["di_refresh_token"] == "refresh-password"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        ({}, ("env-user", "env-secret")),
+        ({"garmin_username": "user", "garmin_password": "secret"}, ("user", "secret")),
+    ],
+    ids=["environment", "arguments-win"],
+)
+def test_credentials_from_environment(
+    garmin: FakeGarmin,
+    token_store: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: dict,
+    expected: tuple[str, str],
+) -> None:
+    """The password does not have to be a command line argument."""
+    monkeypatch.setenv("GARMIN_USERNAME", "env-user")
+    monkeypatch.setenv("GARMIN_PASSWORD", "env-secret")
+
+    mw.authenticate_to_garmin({"token_store": str(token_store), **arguments})
+
+    assert garmin.password_logins == [expected]
 
 
 def test_rejected_tokens_fall_back_to_credentials(garmin: FakeGarmin, token_store: Path) -> None:
