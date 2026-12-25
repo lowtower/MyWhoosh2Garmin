@@ -49,7 +49,16 @@ FILE_DIALOG_TITLE = "MyWhoosh2Garmin"
 # Fix for https://github.com/JayQueue/MyWhoosh2Garmin/issues/2
 MYWHOOSH_PREFIX_WINDOWS = "MyWhooshTechnologyService."
 
+HTTP_CONFLICT = 409
+# Message code Garmin uses in its import answer for an activity that already exists
+DUPLICATE_MESSAGE_CODE = 202
+
 logger = logging.getLogger(__name__)
+
+
+class UploadError(Exception):
+    """Raised when Garmin Connect did not accept an uploaded file."""
+
 
 # Check for 'garth'
 if find_spec("garth"):
@@ -484,47 +493,74 @@ def generate_new_filename(fit_file: Path) -> str:
     return f"{fit_file.stem}_{timestamp}.fit"
 
 
-def cleanup_and_save_fit_files(fitfile_location: Path, backup_location: Path) -> list | None:
-    """Clean up the all .fit files in a directory and save them with a timestamped filename.
+def process_fit_files(fitfile_location: Path, backup_location: Path) -> list[Path]:
+    """Clean up and upload a .fit file or all .fit files in a directory.
+
+    A failing file does not stop the remaining files from being processed.
 
     Args:
-        fitfile_location (Path): The directory containing the .fit files.
+        fitfile_location (Path): The .fit file or the directory containing the .fit files.
         backup_location (Path): The directory for backup of .fit files.
 
     Returns:
-        list: list of paths to the newly saved and cleaned .fit files,
-        or None if no .fit file is found or if the path is invalid.
+        list: list of paths to the original .fit files that could not be processed or uploaded.
 
     """
-    fit_files_clean: list[Path | None] = []
-    if not fitfile_location.is_dir():
-        if fitfile_location.is_file():
-            fit_files_clean = [cleanup_and_save_fit_file(fitfile_location, backup_location)]
-        else:
-            logger.info("Not a .fit file.")
-            return None
-    else:
+    if fitfile_location.is_dir():
         msg = f"Checking for .fit files in directory: < {fitfile_location} >."
         logger.debug(msg)
         fit_files = get_fit_files_in_directory(fitfile_location)
         if not fit_files:
             logger.info("No .fit files found.")
-            return None
-        for fit_file in fit_files:
-            fit_files_clean.append(cleanup_and_save_fit_file(fit_file, backup_location))
-    return fit_files_clean
+            return []
+    elif fitfile_location.is_file():
+        fit_files = [fitfile_location]
+    else:
+        logger.info("Not a .fit file.")
+        return []
+    return [fit_file for fit_file in fit_files if not process_fit_file(fit_file, backup_location)]
+
+
+def process_fit_file(fit_file: Path, backup_location: Path) -> bool:
+    """Clean up a .fit file, upload it and move the original to the "uploaded" directory.
+
+    The original file is only moved once Garmin Connect has the activity.
+    Otherwise it stays in place for the next run and the cleaned copy is removed.
+
+    Args:
+        fit_file (Path): The path to the original .fit file.
+        backup_location (Path): The directory for backup of .fit files.
+
+    Returns:
+        bool: True if Garmin Connect has the activity, False otherwise.
+
+    """
+    new_file_path = cleanup_and_save_fit_file(fit_file, backup_location)
+    if new_file_path is None:
+        return False
+    try:
+        upload_fit_file_to_garmin(new_file_path)
+    except Exception as e:
+        msg = f"Failed to upload < {fit_file.name} >, keeping the file: {e}"
+        logger.exception(msg)
+        new_file_path.unlink(missing_ok=True)
+        return False
+    uploaded_path = backup_location / "uploaded"
+    uploaded_path.mkdir(exist_ok=True)
+    fit_file.rename(uploaded_path / fit_file.name)
+    return True
 
 
 def cleanup_and_save_fit_file(fitfile_location: Path, backup_location: Path) -> Path | None:
-    """Clean up the most recent .fit file in a directory and save it with a timestamped filename.
+    """Clean up a .fit file and save it with a timestamped filename.
 
     Args:
-        fitfile_location (Path): The directory containing the .fit files.
+        fitfile_location (Path): The path to the original .fit file.
         backup_location (Path): The directory for backup of .fit files.
 
     Returns:
         Path: The path to the newly saved and cleaned .fit file,
-        or None if no .fit file is found or if the path is invalid.
+        or None if the file could not be processed.
 
     """
     msg = f"Processing .fit file: < {fitfile_location.name} >."
@@ -534,10 +570,7 @@ def cleanup_and_save_fit_file(fitfile_location: Path, backup_location: Path) -> 
     if not backup_location.exists():
         msg = f"The backup directory < {backup_location} > does not exist. Did you delete it?"
         logger.error(msg)
-        return Path()
-    # create "uploaded" directory
-    uploaded_path = backup_location / "uploaded"
-    uploaded_path.mkdir(exist_ok=True)
+        return None
 
     new_file_path = backup_location / new_filename
     msg = f"Cleaning up {fitfile_location.name}."
@@ -548,16 +581,45 @@ def cleanup_and_save_fit_file(fitfile_location: Path, backup_location: Path) -> 
     except Exception as e:
         msg = f"Failed to process < {fitfile_location.name} >: {e}."
         logger.exception(msg)
-        return Path()
+        return None
     msg = f"Successfully cleaned < {fitfile_location.name} > and saved it as < {new_file_path.name} >."
     logger.info(msg)
-    # move processed file
-    fitfile_location.rename(uploaded_path / fitfile_location.name)
     return new_file_path
 
 
+def get_failure_messages(answer: object) -> list[dict]:
+    """Return the failure messages of Garmin's import answer.
+
+    Args:
+        answer (object): The decoded JSON answer of the upload request.
+
+    Returns:
+        list: the messages of all failures, empty if there are none.
+
+    """
+    detail = answer.get("detailedImportResult") if isinstance(answer, dict) else None
+    failures = (detail.get("failures") if isinstance(detail, dict) else None) or []
+    return [message for failure in failures for message in failure.get("messages") or [{}]]
+
+
+def is_duplicate(messages: list[dict]) -> bool:
+    """Check if all failure messages report an activity that already exists."""
+    return bool(messages) and all(
+        message.get("code") == DUPLICATE_MESSAGE_CODE or "duplicate" in str(message.get("content")).lower()
+        for message in messages
+    )
+
+
+def send_fit_file(file_path: Path) -> object:
+    """Send a .fit file to Garmin Connect and return the decoded answer."""
+    with file_path.open("rb") as f:
+        return garth.client.upload(f)
+
+
 def upload_fit_file_to_garmin(file_path: Path) -> None:
-    """Upload a .fit file to Garmin using the Garth client.
+    """Upload a .fit file to Garmin and evaluate the answer.
+
+    Returns normally only if Garmin Connect accepted the file or already has the activity.
 
     Args:
         file_path (Path): The path to the .fit file to upload.
@@ -565,17 +627,37 @@ def upload_fit_file_to_garmin(file_path: Path) -> None:
     Returns:
         None
 
+    Raises:
+        UploadError: If Garmin Connect rejected the file for any reason but a duplicate.
+
     """
     try:
-        if file_path and file_path.exists():
-            with file_path.open("rb") as f:
-                uploaded = garth.client.upload(f)
-                logger.debug(uploaded)
-        else:
-            msg = f"Invalid file path: {file_path}."
-            logger.info(msg)
-    except GarthHTTPError:
+        answer = send_fit_file(file_path)
+    except GarthHTTPError as e:
+        response = e.error.response
+        status = response.status_code if response is not None else None
+        try:
+            messages = get_failure_messages(response.json()) if response is not None else []
+        except ValueError:
+            messages = []
+        # a conflict without readable details is a duplicate, too
+        if status == HTTP_CONFLICT and (not messages or is_duplicate(messages)):
+            logger.info("Duplicate activity found on Garmin Connect.")
+            return
+        msg = f"Garmin Connect answered with HTTP status {status}: {messages or e}"
+        raise UploadError(msg) from e
+
+    logger.debug(answer)
+    # Garmin also reports failures in answers with a successful HTTP status
+    messages = get_failure_messages(answer)
+    if is_duplicate(messages):
         logger.info("Duplicate activity found on Garmin Connect.")
+    elif messages:
+        msg = f"Garmin Connect rejected the file: {messages}"
+        raise UploadError(msg)
+    else:
+        msg = f"Successfully uploaded < {file_path.name} >."
+        logger.info(msg)
 
 
 def parse_arguments() -> dict:
@@ -620,6 +702,9 @@ def main() -> None:
     Returns:
         None
 
+    Exits:
+        Exits with status 1 if a file could not be processed or uploaded.
+
     """
 
     # get command line arguments
@@ -636,10 +721,11 @@ def main() -> None:
     ensure_packages()
 
     authenticate_to_garmin(args)
-    new_file_paths = cleanup_and_save_fit_files(Path(args["fit_file_location"]), Path(args["backup_location"]))
-    if new_file_paths:
-        for new_file_path in new_file_paths:
-            upload_fit_file_to_garmin(new_file_path)
+    failed_files = process_fit_files(Path(args["fit_file_location"]), Path(args["backup_location"]))
+    if failed_files:
+        msg = f"Not uploaded: {', '.join(fit_file.name for fit_file in failed_files)}."
+        logger.error(msg)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

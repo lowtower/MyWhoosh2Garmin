@@ -8,4 +8,5 @@ mypy
 pycodestyle
 pyflakes
 pylint
+pytest
 ruff

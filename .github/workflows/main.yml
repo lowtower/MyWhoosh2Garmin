@@ -43,3 +43,5 @@ jobs:
       run: mypy myWhoosh2Garmin.py
     - name: Check spelling (codespell)
       run: codespell README.md myWhoosh2Garmin.py
+    - name: Test (pytest)
+      run: pytest tests
