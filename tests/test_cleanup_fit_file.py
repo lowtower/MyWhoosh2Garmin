@@ -31,6 +31,7 @@ DURATION = 60
 END = START + timedelta(seconds=DURATION)
 FIT_EPOCH = datetime(1989, 12, 31, tzinfo=UTC)
 SERIAL_NUMBER = 123456789
+AVERAGES = ("avg_heart_rate", "avg_cadence", "avg_power")
 
 
 def to_ms(time: datetime) -> int:
@@ -43,7 +44,17 @@ def to_fit_seconds(time: datetime) -> int:
     return round((time - FIT_EPOCH).total_seconds())
 
 
-def write_ride(path: Path, *, lap_count: int = 1, local_timestamp: int = 1410, device_info: bool = False) -> None:
+def write_ride(
+    path: Path,
+    *,
+    lap_count: int = 1,
+    local_timestamp: int = 1410,
+    device_info: bool = False,
+    averages: tuple[int | None, int | None, int | None] = (140, 80, 129),
+    avg_speed: float | None = 0.0,
+    timer_time: int = DURATION,
+    sensors: bool = True,
+) -> None:
     """Write a ride of one minute: 5 m/s, power rising by 1 W per second, constant heart rate and cadence."""
     builder = FitFileBuilder()
 
@@ -68,9 +79,10 @@ def write_ride(path: Path, *, lap_count: int = 1, local_timestamp: int = 1410, d
     for second in range(DURATION):
         record = RecordMessage()
         record.timestamp = to_ms(START + timedelta(seconds=second))
-        record.heart_rate = 140
-        record.cadence = 80
-        record.power = 100 + second
+        if sensors:
+            record.heart_rate = 140
+            record.cadence = 80
+            record.power = 100 + second
         record.speed = 5.0
         record.distance = 5.0 * (second + 1)
         record.temperature = 20
@@ -90,14 +102,15 @@ def write_ride(path: Path, *, lap_count: int = 1, local_timestamp: int = 1410, d
     session.start_time = to_ms(START)
     session.timestamp = to_ms(START)
     session.total_elapsed_time = DURATION
-    session.total_timer_time = DURATION
+    session.total_timer_time = timer_time
     session.total_distance = 5.0 * DURATION
     session.total_calories = 12
     session.total_ascent = 3
-    session.avg_speed = 0.0
-    session.avg_heart_rate = 140
-    session.avg_cadence = 80
-    session.avg_power = 129
+    if avg_speed is not None:
+        session.avg_speed = avg_speed
+    for field_name, value in zip(AVERAGES, averages, strict=True):
+        if value is not None:
+            setattr(session, field_name, value)
     builder.add(session)
 
     activity = ActivityMessage()
@@ -182,6 +195,45 @@ def test_plausible_local_time_is_kept(tmp_path: Path, source: Path) -> None:
     local_timestamp = to_fit_seconds(END) - 5 * 3600
     write_ride(source, local_timestamp=local_timestamp)
     assert cleanup(tmp_path, source)["activity_mesgs"][0]["local_timestamp"] == local_timestamp
+
+
+@pytest.mark.parametrize(
+    ("averages", "expected"),
+    [
+        ((0, 0, 0), (140, 80, 129)),
+        ((None, None, None), (140, 80, 129)),
+        ((150, 90, 200), (150, 90, 200)),
+        ((150, 0, 0), (150, 80, 129)),
+    ],
+    ids=["zero", "missing", "existing-are-kept", "partly-zero"],
+)
+def test_session_averages(
+    tmp_path: Path, source: Path, averages: tuple[int | None, ...], expected: tuple[int, ...]
+) -> None:
+    """Averages missing in the session are calculated from the records, the power is rounded down."""
+    write_ride(source, averages=averages)
+    session = cleanup(tmp_path, source)["session_mesgs"][0]
+    assert tuple(session.get(name) for name in AVERAGES) == expected
+
+
+def test_session_averages_without_sensors(tmp_path: Path, source: Path) -> None:
+    """A ride without sensor values does not fail."""
+    write_ride(source, averages=(0, 0, 0), sensors=False)
+    session = cleanup(tmp_path, source)["session_mesgs"][0]
+    assert tuple(session.get(name) for name in AVERAGES) == (0, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("avg_speed", "timer_time", "expected"),
+    [(0.0, DURATION, 5.0), (None, DURATION, 5.0), (7.0, DURATION, 7.0), (0.0, 0, 0.0)],
+    ids=["zero", "missing", "existing-is-kept", "no-timer-time"],
+)
+def test_session_average_speed(
+    tmp_path: Path, source: Path, avg_speed: float | None, timer_time: int, expected: float
+) -> None:
+    """MyWhoosh writes 0, the speed is calculated from distance and time."""
+    write_ride(source, avg_speed=avg_speed, timer_time=timer_time)
+    assert cleanup(tmp_path, source)["session_mesgs"][0]["avg_speed"] == expected
 
 
 def test_single_lap_is_filled(tmp_path: Path, source: Path) -> None:

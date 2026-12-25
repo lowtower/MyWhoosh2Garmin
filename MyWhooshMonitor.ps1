@@ -41,4 +41,4 @@ while ($process = ps -ax | grep -i $myWhooshApp | grep -v "grep") {
 
 # Run the Python script
 Write-Host "$myWhooshApp has finished, running Python script..."
-python3 /Users/jayqueue/Development/Python/MyWhoosh2Garmin/myWhoosh2Garmin.py
+python3 "<PATH_WHERE_YOUR_SCRIPT_IS_LOCATED>/MyWhoosh2Garmin/myWhoosh2Garmin.py" --fit-file-location "<FOLDER_WITH_FIT_FILES>" --backup-location "<YOUR_BACKUP_FOLDER>"
