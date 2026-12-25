@@ -5,6 +5,7 @@ Usage: "python3 myWhoosh2Garmin.py"
 Description:    Checks for MyNewActivity-<myWhooshVersion>.fit
                 Adds avg power and heartrate
                 Removes temperature
+                Completes laps, end times and device info
                 Creates backup for the file with a timestamp as a suffix
 Credits:        Garth by matin - for authenticating and uploading with
                 Garmin Connect.
@@ -26,7 +27,7 @@ import re
 import subprocess
 import sys
 import tkinter as tk
-from datetime import datetime
+from datetime import datetime, timedelta
 from getpass import getpass
 from importlib.util import find_spec
 from pathlib import Path
@@ -37,6 +38,8 @@ from tzlocal import get_localzone
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    from fit_tool.data_message import DataMessage
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 LOG_FILE_PATH = SCRIPT_DIR / "myWhoosh2Garmin.log"
@@ -52,6 +55,20 @@ MYWHOOSH_PREFIX_WINDOWS = "MyWhooshTechnologyService."
 HTTP_CONFLICT = 409
 # Message code Garmin uses in its import answer for an activity that already exists
 DUPLICATE_MESSAGE_CODE = 202
+
+# Device written to the cleaned file
+#   Garmin Edge 1000: product_id: 1836
+#   Garmin Edge 1030: product_id: 2713
+#   Garmin Edge 1040: product_id: 3843
+#   Garmin Edge 1050: product_id: 4440
+GARMIN_MANUFACTURER_ID = 1
+GARMIN_PRODUCT_ID = 4440
+
+# Seconds between the Unix epoch and the FIT epoch (1989-12-31T00:00:00Z)
+FIT_EPOCH_OFFSET = 631065600
+# Range of UTC offsets in use worldwide, in seconds
+MIN_UTC_OFFSET = -12 * 3600
+MAX_UTC_OFFSET = 14 * 3600
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +88,9 @@ else:
 if find_spec("fit_tool") is not None:
     from fit_tool.fit_file import FitFile
     from fit_tool.fit_file_builder import FitFileBuilder
+    from fit_tool.profile.messages.activity_message import ActivityMessage
+    from fit_tool.profile.messages.device_info_message import DeviceInfoMessage
+    from fit_tool.profile.messages.file_creator_message import FileCreatorMessage
     from fit_tool.profile.messages.file_id_message import FileIdMessage
     from fit_tool.profile.messages.lap_message import LapMessage
     from fit_tool.profile.messages.record_message import (
@@ -78,6 +98,7 @@ if find_spec("fit_tool") is not None:
         RecordTemperatureField,
     )
     from fit_tool.profile.messages.session_message import SessionMessage
+    from fit_tool.profile.profile_type import SourceType
 else:
     logger.warning("Optional dependency 'fit_tool' is not installed.")
 
@@ -361,22 +382,156 @@ def append_value(values: list[int], message: object, field_name: str) -> None:
     values.append(value or 0)
 
 
-def reset_values() -> tuple[list[int], list[int], list[int], list[int]]:
+def reset_values() -> tuple[list[int], list[int], list[int]]:
     """Resets and returns three empty lists for cadence, power and heart rate values.
 
     Returns:
         tuple: A tuple containing three empty lists
-        (laps, cadence, power, and heart rate).
+        (cadence, power, and heart rate).
 
     """
-    return [], [], [], []
+    return [], [], []
+
+
+def set_field(message: DataMessage, field_name: str, value: float) -> None:
+    """Set a field of a message, even if the message definition in the source file lacks it.
+
+    Args:
+        message (DataMessage): The message to modify.
+        field_name (str): The name of the field to set.
+        value (float): The value to set.
+
+    Returns:
+        None
+
+    """
+    field = message.get_field_by_name(field_name)
+    if not field.is_valid():
+        # fit_tool refuses to add a value to a field that is not part of the source definition
+        field.growable = True
+        # and drops the field on writing, unless the builder creates a new definition
+        message.definition_message = None
+    setattr(message, field_name, value)
+
+
+def get_end_time(message: LapMessage | SessionMessage) -> int:
+    """Return the end time of a lap or session.
+
+    MyWhoosh writes the start time to the session timestamp, so the end is derived from the duration if it is later.
+
+    Args:
+        message (LapMessage | SessionMessage): The lap or session message.
+
+    Returns:
+        int: The end time in milliseconds since the Unix epoch.
+
+    """
+    duration = round((message.total_elapsed_time or 0) * 1000)
+    return max(message.timestamp or 0, (message.start_time or 0) + duration)
+
+
+def fill_lap(lap: LapMessage, records: list[RecordMessage], session: SessionMessage | None) -> None:
+    """Add missing summary values to a lap, existing values are kept.
+
+    Args:
+        lap (LapMessage): The lap to complete.
+        records (list[RecordMessage]): All records of the file.
+        session (SessionMessage | None): The session, if the lap covers it completely.
+
+    Returns:
+        None
+
+    """
+    if lap.start_time is None:
+        return
+    end_time = get_end_time(lap)
+    lap_records = [record for record in records if lap.start_time <= record.timestamp < end_time]
+    summary: dict[str, float | None] = {}
+
+    for field_name in ("heart_rate", "cadence", "power", "speed"):
+        values = [value for record in lap_records if (value := getattr(record, field_name)) is not None]
+        if values:
+            summary[f"max_{field_name}"] = max(values)
+            if field_name != "speed":
+                summary[f"avg_{field_name}"] = int(calculate_avg(values))
+
+    # the distance of a record is accumulated since the start of the activity
+    distances = [record.distance for record in lap_records if record.distance is not None]
+    if distances:
+        previous = [r.distance for r in records if r.timestamp < lap.start_time and r.distance is not None]
+        summary["total_distance"] = distances[-1] - (previous[-1] if previous else 0)
+        if lap.total_timer_time:
+            distance = lap.total_distance or summary["total_distance"]
+            summary["avg_speed"] = distance / lap.total_timer_time
+
+    if session:
+        summary["total_calories"] = session.total_calories
+        summary["total_ascent"] = session.total_ascent
+
+    for field_name, value in summary.items():
+        if value is not None and getattr(lap, field_name) is None:
+            set_field(lap, field_name, value)
+
+
+def fix_activity_time(activity: ActivityMessage, end_time: int) -> None:
+    """Set the end time of the activity and replace an implausible local time.
+
+    MyWhoosh writes either the local time based on the Unix epoch instead of the FIT epoch or a duration.
+    The time zone of the ride is not part of the file, so the time zone of the system is used.
+
+    Args:
+        activity (ActivityMessage): The activity to correct.
+        end_time (int): The end time of the last session in milliseconds since the Unix epoch.
+
+    Returns:
+        None
+
+    """
+    end_time = max(activity.timestamp or 0, end_time)
+    set_field(activity, "timestamp", end_time)
+
+    utc_seconds = end_time // 1000
+    fit_seconds = utc_seconds - FIT_EPOCH_OFFSET
+    local_timestamp = activity.local_timestamp
+    if local_timestamp is None or not MIN_UTC_OFFSET <= local_timestamp - fit_seconds <= MAX_UTC_OFFSET:
+        utc_offset = datetime.fromtimestamp(utc_seconds, tz=get_localzone()).utcoffset() or timedelta()
+        set_field(activity, "local_timestamp", fit_seconds + int(utc_offset.total_seconds()))
+
+
+def create_device_info(
+    timestamp: int, file_id: FileIdMessage | None, file_creator: FileCreatorMessage | None
+) -> DeviceInfoMessage:
+    """Create the device info for the device that is written to the file id.
+
+    Args:
+        timestamp (int): The time of the message in milliseconds since the Unix epoch.
+        file_id (FileIdMessage | None): The file id, source of the serial number.
+        file_creator (FileCreatorMessage | None): The file creator, source of the software version.
+
+    Returns:
+        DeviceInfoMessage: The device info message.
+
+    """
+    device_info = DeviceInfoMessage()
+    device_info.timestamp = timestamp
+    device_info.device_index = 0  # creator of the file
+    device_info.source_type = SourceType.LOCAL
+    device_info.manufacturer = GARMIN_MANUFACTURER_ID
+    device_info.product = GARMIN_PRODUCT_ID
+    if file_id and file_id.serial_number:
+        device_info.serial_number = file_id.serial_number
+    if file_creator and file_creator.software_version:
+        # same version, but the device info field is scaled by 100
+        device_info.software_version = file_creator.software_version / 100
+    return device_info
 
 
 def cleanup_fit_file(fit_file_path: Path, new_file_path: Path) -> None:
     """Clean up the FIT file by processing and removing unnecessary fields.
 
     Clean up the FIT file by processing and removing unnecessary fields.
-    Also, calculate average values for cadence, power, and heart rate.
+    Also, calculate average values for cadence, power, and heart rate, complete the laps,
+    correct the end times and add the device info.
 
     Args:
         fit_file_path (Path): The path to the input FIT file.
@@ -388,22 +543,25 @@ def cleanup_fit_file(fit_file_path: Path, new_file_path: Path) -> None:
     """
     builder = FitFileBuilder()
     fit_file = FitFile.from_file(str(fit_file_path))
-    lap_values, cadence_values, power_values, heart_rate_values = reset_values()
+    cadence_values, power_values, heart_rate_values = reset_values()
 
-    for record in fit_file.records:
-        message = record.message
+    messages = [record.message for record in fit_file.records]
+    records = [message for message in messages if isinstance(message, RecordMessage) and message.timestamp]
+    laps = [message for message in messages if isinstance(message, LapMessage)]
+    sessions = [message for message in messages if isinstance(message, SessionMessage)]
+    file_id = next((message for message in messages if isinstance(message, FileIdMessage)), None)
+    file_creator = next((message for message in messages if isinstance(message, FileCreatorMessage)), None)
+    has_device_info = any(isinstance(message, DeviceInfoMessage) for message in messages)
+    # calories and ascent are only known for the session
+    single_session = sessions[0] if len(sessions) == len(laps) == 1 else None
+
+    for message in messages:
         if isinstance(message, LapMessage):
-            append_value(lap_values, message, "start_time")
-            append_value(lap_values, message, "total_elapsed_time")
-            append_value(lap_values, message, "total_distance")
-            append_value(lap_values, message, "avg_speed")
-            append_value(lap_values, message, "max_speed")
-            append_value(lap_values, message, "avg_heart_rate")
-            append_value(lap_values, message, "max_heart_rate")
-            append_value(lap_values, message, "avg_cadence")
-            append_value(lap_values, message, "max_cadence")
-            append_value(lap_values, message, "total_calories")
+            fill_lap(message, records, single_session)
         if isinstance(message, RecordMessage):
+            if not has_device_info:
+                builder.add(create_device_info(message.timestamp, file_id, file_creator))
+                has_device_info = True
             message.remove_field(RecordTemperatureField.ID)
             append_value(cadence_values, message, "cadence")
             append_value(power_values, message, "power")
@@ -417,15 +575,14 @@ def cleanup_fit_file(fit_file_path: Path, new_file_path: Path) -> None:
                 message.avg_heart_rate = int(calculate_avg(heart_rate_values))
             if not message.avg_speed or message.avg_speed == 0:
                 message.avg_speed = message.total_distance / message.total_timer_time
-            lap_values, cadence_values, power_values, heart_rate_values = reset_values()
+            set_field(message, "timestamp", get_end_time(message))
+            cadence_values, power_values, heart_rate_values = reset_values()
+        if isinstance(message, ActivityMessage) and sessions:
+            fix_activity_time(message, max(get_end_time(session) for session in sessions))
         if isinstance(message, FileIdMessage):
             # Override manufacturer/product but keep other fields
-            #   Garmin Edge 1000: product_id: 1836
-            #   Garmin Edge 1030: product_id: 2713
-            #   Garmin Edge 1040: product_id: 3843
-            #   Garmin Edge 1050: product_id: 4440
-            message.manufacturer = 1
-            message.product = 4440
+            message.manufacturer = GARMIN_MANUFACTURER_ID
+            message.product = GARMIN_PRODUCT_ID
         builder.add(message)
     builder.build().to_file(str(new_file_path))
     msg = f"Cleaned-up file saved as < {SCRIPT_DIR}/{new_file_path.name} >."
