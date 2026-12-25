@@ -32,6 +32,7 @@ test = [
     "pyflakes",
     "pylint",
     "pytest",
+    "pytest-cov",
 ]
 [project.scripts]
 mywhoosh2garmin = "myWhoosh2Garmin:main"
@@ -208,16 +209,13 @@ exclude_also = [
 fail_under = 60
 ignore_errors = true
 
-[tool.coverage.paths]
-source = ["./myWhoosh2Garmin.py"]
-
 [tool.coverage.html]
 directory = "reports"
 
 [tool.coverage.run]
 branch = true
 parallel = true
-omit = ["myWhoosh2Garmin/__init__.py"]
+source = ["myWhoosh2Garmin"]
 
 [tool.isort]
 profile = "black"

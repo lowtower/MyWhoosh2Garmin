@@ -74,7 +74,7 @@ test: ## Test the code
 
 .PHONY: coverage
 coverage: ## Generate coverage report for the code
-	.env/bin/pytest --cov=gpxtrackposter --cov-branch --cov-report=term --cov-report=html tests
+	.env/bin/pytest --cov --cov-report=term --cov-report=html tests
 
 .PHONY: documentation
 documentation: ## Generate documentation
