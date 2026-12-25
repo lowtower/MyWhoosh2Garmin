@@ -2,7 +2,10 @@ name: CI
 permissions:
   contents: read
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 
 jobs:
   lint_and_test:
@@ -43,4 +46,4 @@ jobs:
     - name: Check spelling (codespell)
       run: codespell README.md myWhoosh2Garmin.py
     - name: Test (pytest)
-      run: pytest tests
+      run: pytest --cov --cov-report=term-missing tests

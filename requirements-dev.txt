@@ -10,4 +10,5 @@ pycodestyle
 pyflakes
 pylint
 pytest
+pytest-cov
 ruff
