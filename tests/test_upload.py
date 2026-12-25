@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 import requests
-from garth.exc import GarthHTTPError
+from garminconnect import GarminConnectConnectionError
 
 import myWhoosh2Garmin as mw2g  # noqa: N813
 
@@ -20,12 +20,14 @@ DUPLICATE = {"detailedImportResult": {"failures": [{"messages": [{"code": 202, "
 REJECTED = {"detailedImportResult": {"failures": [{"messages": [{"code": 999, "content": "Broken file."}]}]}}
 
 
-def http_error(status: int, body: object = None) -> GarthHTTPError:
-    """Build the error garth raises for an HTTP error status."""
+def http_error(status: int, body: object = None) -> GarminConnectConnectionError:
+    """Build the error garminconnect raises for an HTTP error status."""
     response = requests.Response()
     response.status_code = status
     response._content = b"<html>" if body is None else json.dumps(body).encode()  # noqa: SLF001
-    return GarthHTTPError(msg="Error in request", error=requests.HTTPError(str(status), response=response))
+    error = GarminConnectConnectionError(f"API Error {status}")
+    error.response = response
+    return error
 
 
 @pytest.fixture
@@ -37,7 +39,7 @@ def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
     backup.mkdir()
 
     def _run(results: dict[str, object]) -> int:
-        def send_fit_file(file_path: Path) -> object:
+        def send_fit_file(_client: None, file_path: Path) -> object:
             result = next(r for name, r in results.items() if file_path.name.startswith(f"{name}_"))
             if isinstance(result, Exception):
                 raise result

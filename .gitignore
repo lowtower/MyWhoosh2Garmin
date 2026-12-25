@@ -60,6 +60,7 @@ sdist
 # Project specific
 .env
 .garth/*
+.garminconnect/
 *.log
 *.json
 *.lock

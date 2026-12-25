@@ -7,9 +7,9 @@ Description:    Checks for MyNewActivity-<myWhooshVersion>.fit
                 Removes temperature
                 Completes laps, end times and device info
                 Creates backup for the file with a timestamp as a suffix
-Credits:        Garth by matin - for authenticating and uploading with
-                Garmin Connect.
-                https://github.com/matin/garth
+Credits:        garminconnect by cyberjunky - for authenticating and
+                uploading with Garmin Connect.
+                https://github.com/cyberjunky/python-garminconnect
                 Fit_tool by mtucker - for parsing the fit file.
                 https://bitbucket.org/stagescycling/python_fit_tool.git/src
                 mw2gc by embeddedc - used as an example to fix the avg's.
@@ -47,7 +47,7 @@ JSON_FILE_PATH = SCRIPT_DIR / "backup_path.json"
 
 INSTALLED_PACKAGES_FILE = SCRIPT_DIR / "installed_packages.json"
 
-TOKENS_PATH = SCRIPT_DIR / ".garth"
+TOKENS_PATH = SCRIPT_DIR / ".garminconnect"
 FILE_DIALOG_TITLE = "MyWhoosh2Garmin"
 # Fix for https://github.com/JayQueue/MyWhoosh2Garmin/issues/2
 MYWHOOSH_PREFIX_WINDOWS = "MyWhooshTechnologyService."
@@ -77,12 +77,16 @@ class UploadError(Exception):
     """Raised when Garmin Connect did not accept an uploaded file."""
 
 
-# Check for 'garth'
-if find_spec("garth"):
-    import garth
-    from garth.exc import GarthException, GarthHTTPError
+# Check for 'garminconnect'
+if find_spec("garminconnect"):
+    from garminconnect import (
+        Garmin,
+        GarminConnectAuthenticationError,
+        GarminConnectConnectionError,
+        GarminConnectTooManyRequestsError,
+    )
 else:
-    logger.warning("Optional dependency 'garth' is not installed.")
+    logger.warning("Optional dependency 'garminconnect' is not installed.")
 
 # Check for 'fit_tool'
 if find_spec("fit_tool") is not None:
@@ -112,6 +116,8 @@ def setup_logging(level: int = logging.DEBUG) -> logging.Logger:
     formatter = logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
     file_handler.setFormatter(formatter)
     my_logger.addHandler(file_handler)
+    # urllib3 logs request URLs, which carry a login ticket during authentication
+    logging.getLogger("urllib3").setLevel(max(level, logging.INFO))
     return my_logger
 
 
@@ -159,7 +165,7 @@ def install_package(package: str) -> None:
 
 def ensure_packages() -> None:
     """Ensure all required packages are installed and tracked."""
-    required_packages = ["garth", "fit_tool"]
+    required_packages = ["garminconnect", "fit_tool"]
     installed_packages = load_installed_packages()
 
     for package in required_packages:
@@ -289,68 +295,110 @@ def get_backup_path(args: dict) -> Path | None:
     return Path(backup_path)
 
 
-def get_credentials_for_garmin(args: dict) -> None:
-    """Take command line arguments or prompt the user for Garmin credentials and authenticate using Garth.
+def get_credentials_for_garmin(args: dict) -> tuple[str, str]:
+    """Take Garmin credentials from the command line arguments or prompt the user for them.
 
     Args:
         args (dict): command line arguments, optionally containing username and password
 
     Returns:
-        None
+        tuple: username and password
 
     Exits:
-        Exits with status 1 if authentication fails.
+        Exits with status 1 if there are no credentials and nobody to ask for them.
 
     """
-    if "garmin_username" in args and args["garmin_username"] and "garmin_password" in args and args["garmin_password"]:
-        username = args["garmin_username"]
-        password = args["garmin_password"]
-    else:
-        username = input("Username: ")
-        password = getpass("Password: ")
-    logger.info("Authenticating...")
-    try:
-        garth.login(username, password)
-        garth.save(TOKENS_PATH.name)
-        logger.info("")
-        logger.info("Successfully authenticated!")
-    except GarthHTTPError:
-        logger.info("Wrong credentials. Please check username and password.")
+    if args.get("garmin_username") and args.get("garmin_password"):
+        return args["garmin_username"], args["garmin_password"]
+    if not sys.stdin.isatty():
+        logger.error("No valid Garmin tokens and no credentials available. Create new tokens with --login-only.")
         sys.exit(1)
+    return input("Username: "), getpass("Password: ")
 
 
-def authenticate_to_garmin(args: dict) -> None:
+def prompt_for_mfa_code() -> str:
+    """Ask the user for the code Garmin sends when two-factor authentication is enabled."""
+    return input("Garmin MFA code: ").strip()
+
+
+def resume_garmin_session(token_store: Path) -> Garmin | None:
+    """Log in with the tokens of an earlier session.
+
+    Args:
+        token_store (Path): directory or .json file with the saved tokens
+
+    Returns:
+        Garmin: the authenticated client or None if Garmin does not accept the tokens (any more)
+
+    """
+    client = Garmin()
+    try:
+        client.login(str(token_store))
+    except GarminConnectAuthenticationError as e:
+        msg = f"Saved tokens are not usable: {e}"
+        logger.info(msg)
+        return None
+    return client
+
+
+def login_with_credentials(args: dict, token_store: Path) -> Garmin:
+    """Log in with username and password and save the new tokens.
+
+    Args:
+        args (dict): command line arguments, optionally containing username and password
+        token_store (Path): directory or .json file to save the tokens to
+
+    Returns:
+        Garmin: the authenticated client
+
+    """
+    username, password = get_credentials_for_garmin(args)
+    logger.info("Authenticating...")
+    # Without a terminal nobody can enter an MFA code, garminconnect then stops with a clear error.
+    client = Garmin(username, password, prompt_mfa=prompt_for_mfa_code if sys.stdin.isatty() else None)
+    client.login(str(token_store))
+    if client.client.di_refresh_token:
+        # login() ignores errors when saving the tokens, this call does not
+        client.client.dump(str(token_store))
+    else:
+        logger.warning("Garmin did not issue a refresh token. The next run has to log in again.")
+    return client
+
+
+def authenticate_to_garmin(args: dict) -> Garmin:
     """Authenticate the user to Garmin
 
-    Authenticate the user to Garmin by checking for existing tokens and resuming the session
-     or prompting for credentials if no session exists or the session is expired.
+    Resume the session from saved tokens. Without usable tokens, log in with the credentials
+    from the command line or prompt for them. A password is only sent if Garmin rejected the
+    tokens, not if Garmin is unreachable or limits the number of requests.
 
     Args:
-        args (dict): command line arguments, optionally containing username and password
+        args (dict): command line arguments, optionally containing username, password and token store
 
     Returns:
-        None
+        Garmin: the authenticated client
 
     Exits:
         Exits with status 1 if authentication fails.
 
     """
+    token_store = Path(args.get("token_store") or TOKENS_PATH)
     try:
-        if TOKENS_PATH.exists():
-            try:
-                garth.resume(TOKENS_PATH.name)
-                msg = f"Authenticated as: {garth.client.username}"
-                logger.info(msg)
-            except GarthException:
-                logger.info("Session expired. Re-authenticating...")
-                get_credentials_for_garmin(args)
-        else:
-            logger.info("No existing session. Please log in.")
-            get_credentials_for_garmin(args)
-    except GarthException as e:
-        msg = f"Authentication error: {e}"
-        logger.info(msg)
+        client = resume_garmin_session(token_store) or login_with_credentials(args, token_store)
+    except GarminConnectAuthenticationError as e:
+        msg = f"Garmin rejected the login: {e}"
+        logger.error(msg)  # noqa: TRY400
         sys.exit(1)
+    except GarminConnectTooManyRequestsError as e:
+        msg = f"Garmin limits login attempts at the moment, try again later: {e}"
+        logger.error(msg)  # noqa: TRY400
+        sys.exit(1)
+    except (GarminConnectConnectionError, OSError) as e:
+        msg = f"Authentication error: {e}"
+        logger.error(msg)  # noqa: TRY400
+        sys.exit(1)
+    logger.info("Successfully authenticated!")
+    return client
 
 
 def calculate_avg(values: Sequence[float | int]) -> float:
@@ -650,12 +698,13 @@ def generate_new_filename(fit_file: Path) -> str:
     return f"{fit_file.stem}_{timestamp}.fit"
 
 
-def process_fit_files(fitfile_location: Path, backup_location: Path) -> list[Path]:
+def process_fit_files(client: Garmin, fitfile_location: Path, backup_location: Path) -> list[Path]:
     """Clean up and upload a .fit file or all .fit files in a directory.
 
     A failing file does not stop the remaining files from being processed.
 
     Args:
+        client (Garmin): The authenticated Garmin Connect client.
         fitfile_location (Path): The .fit file or the directory containing the .fit files.
         backup_location (Path): The directory for backup of .fit files.
 
@@ -675,16 +724,17 @@ def process_fit_files(fitfile_location: Path, backup_location: Path) -> list[Pat
     else:
         logger.info("Not a .fit file.")
         return []
-    return [fit_file for fit_file in fit_files if not process_fit_file(fit_file, backup_location)]
+    return [fit_file for fit_file in fit_files if not process_fit_file(client, fit_file, backup_location)]
 
 
-def process_fit_file(fit_file: Path, backup_location: Path) -> bool:
+def process_fit_file(client: Garmin, fit_file: Path, backup_location: Path) -> bool:
     """Clean up a .fit file, upload it and move the original to the "uploaded" directory.
 
     The original file is only moved once Garmin Connect has the activity.
     Otherwise it stays in place for the next run and the cleaned copy is removed.
 
     Args:
+        client (Garmin): The authenticated Garmin Connect client.
         fit_file (Path): The path to the original .fit file.
         backup_location (Path): The directory for backup of .fit files.
 
@@ -696,7 +746,7 @@ def process_fit_file(fit_file: Path, backup_location: Path) -> bool:
     if new_file_path is None:
         return False
     try:
-        upload_fit_file_to_garmin(new_file_path)
+        upload_fit_file_to_garmin(client, new_file_path)
     except Exception as e:
         msg = f"Failed to upload < {fit_file.name} >, keeping the file: {e}"
         logger.exception(msg)
@@ -767,18 +817,18 @@ def is_duplicate(messages: list[dict]) -> bool:
     )
 
 
-def send_fit_file(file_path: Path) -> object:
+def send_fit_file(client: Garmin, file_path: Path) -> object:
     """Send a .fit file to Garmin Connect and return the decoded answer."""
-    with file_path.open("rb") as f:
-        return garth.client.upload(f)
+    return client.upload_activity(str(file_path))
 
 
-def upload_fit_file_to_garmin(file_path: Path) -> None:
+def upload_fit_file_to_garmin(client: Garmin, file_path: Path) -> None:
     """Upload a .fit file to Garmin and evaluate the answer.
 
     Returns normally only if Garmin Connect accepted the file or already has the activity.
 
     Args:
+        client (Garmin): The authenticated Garmin Connect client.
         file_path (Path): The path to the .fit file to upload.
 
     Returns:
@@ -789,9 +839,9 @@ def upload_fit_file_to_garmin(file_path: Path) -> None:
 
     """
     try:
-        answer = send_fit_file(file_path)
-    except GarthHTTPError as e:
-        response = e.error.response
+        answer = send_fit_file(client, file_path)
+    except GarminConnectConnectionError as e:
+        response = e.response
         status = response.status_code if response is not None else None
         try:
             messages = get_failure_messages(response.json()) if response is not None else []
@@ -823,8 +873,8 @@ def parse_arguments() -> dict:
     parser.add_argument(
         "--fit-file-location",
         metavar="PATH",
-        required=True,
-        help="the path to the fit file directory",
+        required=False,
+        help="the path to the fit file directory (required unless --login-only is given)",
     )
     parser.add_argument(
         "--backup-location",
@@ -845,12 +895,26 @@ def parse_arguments() -> dict:
         help="the garmin password for upload",
     )
     parser.add_argument(
+        "--token-store",
+        metavar="PATH",
+        required=False,
+        help="the directory or .json file for the garmin tokens (default: .garminconnect next to the script)",
+    )
+    parser.add_argument(
+        "--login-only",
+        action="store_true",
+        help="log in to garmin, save the tokens and exit without converting or uploading anything",
+    )
+    parser.add_argument(
         "--loglevel",
         default="DEBUG",
         choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
         help="Set the logging level",
     )
-    return vars(parser.parse_args())
+    args = parser.parse_args()
+    if not args.login_only and not args.fit_file_location:
+        parser.error("the following arguments are required: --fit-file-location")
+    return vars(args)
 
 
 def main() -> None:
@@ -871,14 +935,18 @@ def main() -> None:
     # setup logging
     logger = setup_logging(level=numeric_level)
     logger.info("Starting MyWhoosh2Garmin...")
-    msg = f"FIT file location: < {args['fit_file_location']} >."
-    logger.info(msg)
 
     # ensure packages
     ensure_packages()
 
-    authenticate_to_garmin(args)
-    failed_files = process_fit_files(Path(args["fit_file_location"]), Path(args["backup_location"]))
+    client = authenticate_to_garmin(args)
+    if args["login_only"]:
+        logger.info("Login only: nothing was converted or uploaded.")
+        return
+
+    msg = f"FIT file location: < {args['fit_file_location']} >."
+    logger.info(msg)
+    failed_files = process_fit_files(client, Path(args["fit_file_location"]), Path(args["backup_location"]))
     if failed_files:
         msg = f"Not uploaded: {', '.join(fit_file.name for fit_file in failed_files)}."
         logger.error(msg)

@@ -13,12 +13,12 @@ authors = [
 ]
 readme = "README.md"
 license = { text = "LICENSE" }
-# Assume Python version >= 3.11
-requires-python = ">=3.11"
+# garminconnect needs Python >= 3.12
+requires-python = ">=3.12"
 dependencies = [
     "fit_tool",
     "flit_core",
-    "garth",
+    "garminconnect>=0.3.23,<0.4",
     "tzlocal",
 ]
 [project.optional-dependencies]
@@ -77,8 +77,8 @@ exclude = [
 line-length = 120
 indent-width = 4
 
-# Always generate Python 3.11-compatible code.
-target-version = "py311"
+# Always generate Python 3.12-compatible code.
+target-version = "py312"
 
 [tool.ruff.lint]
 select = [

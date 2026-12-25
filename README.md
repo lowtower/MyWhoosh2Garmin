@@ -10,6 +10,8 @@
 
 <h2>🛠️ Installation Steps:</h2>
 
+Requires Python 3.12 or later.
+
 <p>1. Download myWhoosh2Garmin.py to your filesystem to a folder or your choosing.</p>
 
 <p>2. Go to the folder where you downloaded the script in a shell.</p>
@@ -56,7 +58,7 @@ python myWhoosh2Garmin.py
 
 ![image](https://github.com/user-attachments/assets/d1540291-4e6d-488e-9dcf-8d7b68651103)
 
-<p>7. Enter your Garmin Connect credentials</p>
+<p>7. Enter your Garmin Connect credentials (and the MFA code, if you use two-factor authentication)</p>
 
 ```
 2024-11-21 10:08:04,014 No existing session. Please log in.
@@ -66,6 +68,16 @@ Password:
 
 2024-11-21 10:08:37,107 Successfully authenticated!
 ```
+
+The tokens are saved in `.garminconnect` next to the script and renewed automatically, so the password is only needed again if Garmin rejects them. Treat this directory like a password. Tokens from older versions (`.garth`) cannot be converted.
+
+To log in and save the tokens without converting or uploading anything:
+
+```
+python3 myWhoosh2Garmin.py --login-only
+```
+
+Use `--token-store PATH` to save the tokens somewhere else.
 
 <p>8. Run the script when you're done riding or running.</p>
 
@@ -198,6 +210,6 @@ python "C:\Path\to\myWhoosh2Garmin.py"
 Technologies used in the project:
 
 * Neovim
-*   <a href="https://github.com/matin/garth">Garth</a>
+*   <a href="https://github.com/cyberjunky/python-garminconnect">garminconnect</a>
 *   tKinter
 *   <a href="https://bitbucket.org/stagescycling/fit_tool/src/main/">Fit\_tool</a>
