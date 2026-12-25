@@ -24,6 +24,7 @@ dependencies = [
 [project.optional-dependencies]
 test = [
     "codespell",
+    "garmin-fit-sdk",
     "ruff",
     "isort",
     "mypy",

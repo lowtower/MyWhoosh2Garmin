@@ -3,6 +3,7 @@
 
 # Linting/Tooling
 codespell
+garmin-fit-sdk
 isort
 mypy
 pycodestyle
