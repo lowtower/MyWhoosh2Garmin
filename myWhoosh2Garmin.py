@@ -296,7 +296,7 @@ def get_backup_path(args: dict) -> Path | None:
 
 
 def get_credentials_for_garmin(args: dict) -> tuple[str, str]:
-    """Take Garmin credentials from the command line arguments or prompt the user for them.
+    """Take Garmin credentials from the command line arguments, the environment or prompt the user for them.
 
     Args:
         args (dict): command line arguments, optionally containing username and password
@@ -308,8 +308,10 @@ def get_credentials_for_garmin(args: dict) -> tuple[str, str]:
         Exits with status 1 if there are no credentials and nobody to ask for them.
 
     """
-    if args.get("garmin_username") and args.get("garmin_password"):
-        return args["garmin_username"], args["garmin_password"]
+    username = args.get("garmin_username") or os.environ.get("GARMIN_USERNAME")
+    password = args.get("garmin_password") or os.environ.get("GARMIN_PASSWORD")
+    if username and password:
+        return username, password
     if not sys.stdin.isatty():
         logger.error("No valid Garmin tokens and no credentials available. Create new tokens with --login-only.")
         sys.exit(1)
@@ -886,13 +888,13 @@ def parse_arguments() -> dict:
         "--garmin-username",
         metavar="USERNAME",
         required=False,
-        help="the garmin username for upload",
+        help="the garmin username for upload (default: environment variable GARMIN_USERNAME)",
     )
     parser.add_argument(
         "--garmin-password",
         metavar="PASSWORD",
         required=False,
-        help="the garmin password for upload",
+        help="the garmin password for upload (default: environment variable GARMIN_PASSWORD)",
     )
     parser.add_argument(
         "--token-store",
