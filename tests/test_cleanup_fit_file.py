@@ -50,6 +50,8 @@ def write_ride(
     lap_count: int = 1,
     local_timestamp: int = 1410,
     device_info: bool = False,
+    manufacturer: int | None = 331,
+    product: int | None = 3570,
     averages: tuple[int | None, int | None, int | None] = (140, 80, 129),
     avg_speed: float | None = 0.0,
     timer_time: int = DURATION,
@@ -60,8 +62,10 @@ def write_ride(
 
     file_id = FileIdMessage()
     file_id.type = FileType.ACTIVITY
-    file_id.manufacturer = 331
-    file_id.product = 3570
+    if manufacturer is not None:
+        file_id.manufacturer = manufacturer
+    if product is not None:
+        file_id.product = product
     file_id.serial_number = SERIAL_NUMBER
     file_id.time_created = to_ms(START)
     builder.add(file_id)
@@ -143,9 +147,16 @@ def source(tmp_path: Path) -> Path:
     return tmp_path / "ride.fit"
 
 
-def test_device_info_matches_file_id(tmp_path: Path, source: Path) -> None:
+@pytest.mark.parametrize(
+    ("manufacturer", "product"),
+    [(331, 3570), (331, None), (None, 3570), (None, None)],
+    ids=["complete", "missing-product", "missing-manufacturer", "missing-both"],
+)
+def test_device_info_matches_file_id(
+    tmp_path: Path, source: Path, manufacturer: int | None, product: int | None
+) -> None:
     """The missing device info describes the same device as the file id."""
-    write_ride(source)
+    write_ride(source, manufacturer=manufacturer, product=product)
     messages = cleanup(tmp_path, source)
     file_id = messages["file_id_mesgs"][0]
     assert len(messages["device_info_mesgs"]) == 1
