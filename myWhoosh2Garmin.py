@@ -633,8 +633,8 @@ def cleanup_fit_file(fit_file_path: Path, new_file_path: Path) -> None:
             fix_activity_time(message, max(get_end_time(session) for session in sessions))
         if isinstance(message, FileIdMessage):
             # Override manufacturer/product but keep other fields
-            message.manufacturer = GARMIN_MANUFACTURER_ID
-            message.product = GARMIN_PRODUCT_ID
+            set_field(message, "manufacturer", GARMIN_MANUFACTURER_ID)
+            set_field(message, "product", GARMIN_PRODUCT_ID)
         builder.add(message)
     builder.build().to_file(str(new_file_path))
     msg = f"Cleaned-up file saved as < {SCRIPT_DIR}/{new_file_path.name} >."
